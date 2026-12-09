@@ -1,0 +1,16 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Hush</title>
+<style>
+:root{--bg:#f3f5f1;--sf:#fff;--tx:#18241f;--mu:#62706a;--ac:#1f6f5c;--ac2:#e8f2ee;--bd:#d8dfda;--dn:#b3261e}
+@media(prefers-color-scheme:dark){:root{--bg:#10171a;--sf:#182226;--tx:#e6eeea;--mu:#93a59d;--ac:#5fc4a8;--ac2:#1d3a33;--bd:#2a3a3f;--dn:#f2877f;color-scheme:dark}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font:16px/1.5 system-ui,sans-serif}
+main{max-width:720px;margin:0 auto;padding:16px}h1{font:700 28px Georgia,serif;margin:8px 0}
+.card{background:var(--sf);border:1px solid var(--bd);border-radius:10px;padding:12px;margin:8px 0}.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:space-between}
+input,select,textarea{width:100%;padding:10px;border:1px solid var(--bd);border-radius:8px;background:var(--sf);color:var(--tx);font:inherit;margin:4px 0}
+button{padding:8px 14px;border:1px solid var(--ac);background:var(--ac);color:var(--bg);border-radius:8px;font:inherit;cursor:pointer}button.g{background:none;color:var(--ac)}button.d{background:none;color:var(--dn);border-color:var(--dn);padding:2px 8px;font-size:13px}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #e0a030;outline-offset:2px}
+nav{display:flex;gap:4px;border-bottom:1px solid var(--bd);margin-bottom:8px;overflow-x:auto}nav button{background:none;color:var(--mu);border:0;border-bottom:3px solid transparent;border-radius:0}nav button.on{color:var(--ac);border-color:var(--ac)}
+.mu{color:var(--mu);font-size:14px}.tag{background:var(--ac2);color:var(--ac);border-radius:99px;padding:2px 10px;font-size:13px}
+.msg{padding:8px 10px;border-radius:10px;background:var(--ac2);margin:6px 0;max-width:85%}.msg.me{background:var(--ac);color:var(--bg);margin-left:auto}#log{max-height:50vh;overflow:auto}
+#t{position:fixed;left:12px;bottom:12px;background:var(--sf);border:1px solid var(--bd);border-radius:8px;padding:0 12px}#t:empty{display:none}
+</style></head><body><main id="app"></main><div id="t" role="status"></div>
+<script src="/socket.io/socket.io.js"></script><script src="/app.js"></script></body></html>
