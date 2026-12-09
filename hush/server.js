@@ -10,6 +10,7 @@ CREATE TABLE IF NOT EXISTS members(gid INT,uid INT,alias TEXT,ok INT,PRIMARY KEY
 CREATE TABLE IF NOT EXISTS msgs(id INTEGER PRIMARY KEY,gid INT,uid INT,alias TEXT,text TEXT,hidden INT DEFAULT 0,ts INT);
 CREATE TABLE IF NOT EXISTS reports(id INTEGER PRIMARY KEY,gid INT,alias TEXT,mid INT,reason TEXT,rby TEXT,status TEXT DEFAULT 'pending',ts INT);
 CREATE TABLE IF NOT EXISTS blocks(a INT,b INT,PRIMARY KEY(a,b));
+CREATE TABLE IF NOT EXISTS dms(id INTEGER PRIMARY KEY,a INT,b INT,text TEXT,hidden INT DEFAULT 0,rd INT DEFAULT 0,ts INT);
 CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY,uid INT,act TEXT,detail TEXT,ts INT);`);
 // Phone numbers: AES-256-GCM at rest (pe) + keyed HMAC (ph) for lookup/ban checks. Message text is encrypted too.
 const enc=t=>{const iv=crypto.randomBytes(12),c=crypto.createCipheriv('aes-256-gcm',KEY,iv),b=Buffer.concat([c.update(t,'utf8'),c.final()]);return Buffer.concat([iv,c.getAuthTag(),b]).toString('base64')};
@@ -33,6 +34,7 @@ async function moderate(t){
 
 const app=express(),srv=http.createServer(app),io=new Server(srv);
 app.set('trust proxy',1);app.use(helmet(),express.json({limit:'20kb'}),'/api',rate({windowMs:6e4,limit:120}));
+app.get('/healthz',(q,s)=>s.send('ok'));
 app.use(express.static('public'));
 const otps=new Map();
 app.post('/api/otp/send',rate({windowMs:6e4,limit:3}),async(q,s)=>{const p=String(q.body.phone||'');
@@ -55,7 +57,7 @@ app.put('/api/me',auth,(q,s)=>{const{nick,age,bio,ints}=q.body;
  try{db.prepare('UPDATE users SET nick=?,age=?,bio=?,ints=? WHERE id=?').run(nick,age|0,String(bio||'').slice(0,140),String(ints||'').slice(0,100),q.u.id)}catch{return bad(s,'That nickname is taken.',409)}
  s.json({ok:true})});
 app.get('/api/me/export',auth,(q,s)=>s.json({profile:pub(q.u),messages:db.prepare('SELECT gid,alias,text,ts FROM msgs WHERE uid=?').all(q.u.id).map(x=>({...x,text:dec(x.text)}))}));
-app.delete('/api/me',auth,(q,s)=>{for(const t of['msgs WHERE uid','members WHERE uid','blocks WHERE a','blocks WHERE b','users WHERE id'])db.prepare('DELETE FROM '+t+'=?').run(q.u.id);s.json({ok:true})});
+app.delete('/api/me',auth,(q,s)=>{for(const t of['msgs WHERE uid','members WHERE uid','blocks WHERE a','blocks WHERE b','dms WHERE a','dms WHERE b','users WHERE id'])db.prepare('DELETE FROM '+t+'=?').run(q.u.id);s.json({ok:true})});
 app.post('/api/location',auth,(q,s)=>{const{lat,lng}=q.body;if(!(Math.abs(lat)<=90&&Math.abs(lng)<=180))return bad(s,'Invalid location.');
  db.prepare('UPDATE users SET lat=?,lng=? WHERE id=?').run(Math.round(lat*200)/200,Math.round(lng*200)/200,q.u.id);s.json({ok:true})}); // stored at ~500 m precision
 app.get('/api/nearby',auth,(q,s)=>{const m=q.u;let r=[1,5,10,25,50].includes(+q.query.radius)?+q.query.radius:5;if(r===50&&!m.premium)r=25;
@@ -82,12 +84,27 @@ app.get('/api/groups/:id/messages',auth,(q,s)=>{const m=gm(q.params.id,q.u.id);i
 app.post('/api/report',auth,(q,s)=>{const{gid,alias,mid,reason}=q.body;db.prepare('INSERT INTO reports(gid,alias,mid,reason,rby,ts) VALUES(?,?,?,?,?,?)').run(gid|0,String(alias||'').slice(0,20),mid|0,String(reason||'Inappropriate content').slice(0,60),'u'+q.u.id,Date.now());s.json({ok:true})});
 app.get('/api/admin/reports',auth,mod,(q,s)=>s.json(db.prepare("SELECT id,gid,alias,reason,status FROM reports WHERE status!='resolved' ORDER BY id DESC LIMIT 100").all()));
 app.post('/api/admin/resolve',auth,mod,(q,s)=>{const r=db.prepare('SELECT * FROM reports WHERE id=?').get(q.body.id);if(!r)return bad(s,'Report not found.',404);
- if(q.body.ban){const m=db.prepare('SELECT uid FROM members WHERE gid=? AND alias=?').get(r.gid,r.alias);if(m){db.prepare('UPDATE users SET banned=1 WHERE id=?').run(m.uid);db.prepare('INSERT INTO audit(uid,act,detail,ts) VALUES(?,?,?,?)').run(q.u.id,'ban','report '+r.id,Date.now())}}
+ if(q.body.ban){const m=r.gid?db.prepare('SELECT uid FROM members WHERE gid=? AND alias=?').get(r.gid,r.alias):(x=>x&&{uid:x.id})(db.prepare('SELECT id FROM users WHERE nick=?').get(r.alias));if(m){db.prepare('UPDATE users SET banned=1 WHERE id=?').run(m.uid);db.prepare('INSERT INTO audit(uid,act,detail,ts) VALUES(?,?,?,?)').run(q.u.id,'ban','report '+r.id,Date.now())}}
  db.prepare("UPDATE reports SET status='resolved' WHERE id=?").run(r.id);s.json({ok:true})});
+const blocked=(a,b)=>!!db.prepare('SELECT 1 FROM blocks WHERE (a=? AND b=?) OR (a=? AND b=?)').get(a,b,b,a);
+app.get('/api/dm',auth,(q,s)=>{const i=q.u.id;s.json(db.prepare(`SELECT u.id uid,u.nick,MAX(d.ts) ts,SUM(d.b=? AND d.rd=0) unread FROM dms d JOIN users u ON u.id=(CASE WHEN d.a=? THEN d.b ELSE d.a END) WHERE (d.a=? OR d.b=?) AND d.hidden=0 AND u.banned=0 GROUP BY u.id ORDER BY ts DESC LIMIT 50`).all(i,i,i,i).filter(c=>!blocked(i,c.uid)).map(c=>({nick:c.nick,ts:c.ts,unread:c.unread})))});
+app.get('/api/dm/:nick',auth,(q,s)=>{const t=db.prepare('SELECT id FROM users WHERE nick=? AND banned=0').get(q.params.nick);if(!t||blocked(q.u.id,t.id))return bad(s,'This chat is unavailable.',404);
+ db.prepare('UPDATE dms SET rd=1 WHERE a=? AND b=?').run(t.id,q.u.id);
+ s.json(db.prepare('SELECT id,a,text,ts FROM dms WHERE hidden=0 AND ((a=? AND b=?) OR (a=? AND b=?)) ORDER BY id DESC LIMIT 50').all(q.u.id,t.id,t.id,q.u.id).reverse().map(x=>({id:x.id,mine:x.a===q.u.id,text:dec(x.text),ts:x.ts})))});
 app.use((e,q,s,n)=>{console.error(e);s.status(500).json({error:'Something went wrong. Try again.'})});
 
 io.use((so,n)=>{const u=userOf(so.handshake.auth.token);if(!u)return n(new Error('auth'));so.u=u;n()});
 io.on('connection',so=>{
+ so.join('u'+so.u.id);
+ so.on('dm',async({to,text}={})=>{text=String(text||'').trim().slice(0,500);const t=db.prepare('SELECT id,nick FROM users WHERE nick=? AND banned=0').get(String(to||''));
+  if(!t||!text||t.id===so.u.id||Date.now()-(so.last||0)<500)return;so.last=Date.now();
+  if(blocked(so.u.id,t.id))return so.emit('notice','You can\u2019t message this person.');
+  const lvl=await moderate(text);
+  if(lvl==='high'){db.prepare('INSERT INTO reports(gid,alias,mid,reason,rby,ts) VALUES(?,?,?,?,?,?)').run(0,so.u.nick,0,'AI: threat in DM','ai',Date.now());return so.emit('notice','Message blocked and reported: threats are not allowed.')}
+  const id=db.prepare('INSERT INTO dms(a,b,text,hidden,ts) VALUES(?,?,?,?,?)').run(so.u.id,t.id,enc(text),lvl==='medium'?1:0,Date.now()).lastInsertRowid;
+  if(lvl==='medium')return so.emit('notice','Message hidden: it looked like harassment.');
+  if(lvl==='low')so.emit('notice','Warning: this looks like spam.');
+  io.to('u'+so.u.id).to('u'+t.id).emit('dm',{id,from:so.u.nick,to:t.nick,text,ts:Date.now()})});
  so.on('join',(gid,cb)=>{const m=gm(gid,so.u.id);if(m&&m.ok){so.join('g'+gid);cb&&cb(true)}else cb&&cb(false)});
  so.on('msg',async({gid,text}={})=>{const m=gm(gid,so.u.id);text=String(text||'').trim().slice(0,500);
   if(!m||!m.ok||!text||Date.now()-(so.last||0)<500)return;so.last=Date.now();
